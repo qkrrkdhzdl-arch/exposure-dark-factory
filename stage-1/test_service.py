@@ -1,4 +1,5 @@
 import concurrent.futures
+import http.client
 import json
 import os
 import socket
@@ -136,6 +137,30 @@ class ServiceTest(unittest.TestCase):
         self.start()
         self.assertEqual(self.request("/advisories/A1/exploited", {"day": 0}, "feed", "missing"), original)
         self.assertIsNone(self.request("/advisories/A1")[1]["advisory"]["exploited_day"])
+
+    def test_adversarial_import_signatures_do_not_mutate(self):
+        exported = self.request("/_test/export")[1]
+        for signature in ("\u00e9", "", "a" * 63, "g" * 64, "0" * 64, 0, None, []):
+            result = self.request("/_test/import", dict(exported, signature=signature))
+            self.assertEqual(result[0], 422)
+            self.assertEqual(result[1]["error"]["code"], "validation_failed")
+            self.assertEqual(self.request("/_test/export")[1], exported)
+        self.assertEqual(self.request("/_test/import", exported)[0], 204)
+
+    def test_framing_validation_follows_authorization_and_path(self):
+        for token, path, expected in ((None, "/releases", 401), ("unknown", "/releases", 401),
+                ("scanner", "/releases", 403), ("feed", "/releases", 422),
+                ("scanner", "/deployments/unknown/scans", 404)):
+            connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            headers = {"Content-Length": "invalid", "Idempotency-Key": "framing"}
+            if token is not None:
+                headers["Authorization"] = "Bearer " + token
+            connection.request("POST", path, headers=headers)
+            response = connection.getresponse()
+            self.assertEqual(response.status, expected)
+            self.assertIn("error", json.loads(response.read()))
+            connection.close()
+        self.assertEqual(self.request("/summary")[1]["day"], 0)
 
 
 if __name__ == "__main__":

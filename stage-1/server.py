@@ -342,12 +342,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_request(self):
         try:
-            length = int(self.headers.get("Content-Length", "0"))
-            if length < 0 or length > 100_000_000:
-                fail()
-            raw = self.rfile.read(length)
             with self.server.store.lock:
-                status, body = self.dispatch(raw)
+                status, body = self.dispatch()
                 # Serialize while locked so later mutations cannot alter an acknowledged response.
                 encoded = b"" if status == 204 else canonical(body)
         except Failure as error:
@@ -357,10 +353,22 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(encoded)))
+        # Early authorization errors may leave an unconsumed or malformed request body.
+        self.send_header("Connection", "close")
+        self.close_connection = True
         self.end_headers()
         self.wfile.write(encoded)
 
-    def dispatch(self, raw):
+    def read_body(self):
+        length_text = self.headers.get("Content-Length", "0")
+        if not re.fullmatch(r"[0-9]+", length_text):
+            fail()
+        length = int(length_text)
+        if length > 100_000_000:
+            fail()
+        return self.rfile.read(length)
+
+    def dispatch(self):
         parts = urlsplit(self.path)
         path = unquote(parts.path)
         state = self.server.store.state
@@ -371,12 +379,14 @@ class Handler(BaseHTTPRequestHandler):
                 digest = hmac.new(TRANSFER_KEY, canonical(state), hashlib.sha256).hexdigest()
                 return 200, {"format": "exposure-1", "state": state, "signature": digest}
             if self.command == "POST" and path in ("/_test/reset", "/_test/import"):
-                body = decode_body(raw)
+                body = decode_body(self.read_body())
                 if path.endswith("reset"):
                     replacement = reset_state(body)
                 else:
                     obj(body, ["format", "state", "signature"])
                     if body["format"] != "exposure-1" or not isinstance(body["state"], dict) or not isinstance(body["signature"], str):
+                        fail()
+                    if not re.fullmatch(r"[0-9a-f]{64}", body["signature"]):
                         fail()
                     expected = hmac.new(TRANSFER_KEY, canonical(body["state"]), hashlib.sha256).hexdigest()
                     if not hmac.compare_digest(expected, body["signature"]):
@@ -423,6 +433,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.read(state, route, identifier, caller, parts.query)
         key = self.headers.get("Idempotency-Key")
         valid_key = isinstance(key, str) and 1 <= len(key) <= 200
+        try:
+            raw = self.read_body()
+        except (Failure, ValueError):
+            if path_error:
+                raise path_error
+            fail()
         try:
             body = decode_body(raw)
             fingerprint = canonical(body).decode()

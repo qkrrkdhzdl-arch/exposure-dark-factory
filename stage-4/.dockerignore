@@ -1,0 +1,7 @@
+__pycache__
+*.sqlite3*
+test_service.py
+test_stage2.py
+test_stage3.py
+test_stage4.py
+check_dashboard.py

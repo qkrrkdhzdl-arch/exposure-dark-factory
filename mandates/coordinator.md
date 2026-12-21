@@ -1,5 +1,5 @@
 Harness: OpenCode
-Model: claude-sonnet-5-5
+Model: gpt-6.1-sol
 Effort: high
 
 # Coordinator seat

@@ -12,28 +12,43 @@
       "models": {
         "claude-sonnet-5-5": {
           "name": "Claude Sonnet 5.5",
-          "limit": { "context": 200000, "output": 1400 }
+          "limit": {
+            "context": 200000,
+            "output": 1400
+          }
         },
         "claude-opus-5-5": {
           "name": "Claude Opus 5.5",
-          "limit": { "context": 200000, "output": 1400 }
+          "limit": {
+            "context": 200000,
+            "output": 1400
+          }
         },
         "gpt-6.1-sol": {
           "name": "GPT-6.1 Sol",
-          "limit": { "context": 200000, "output": 1400 }
+          "limit": {
+            "context": 200000,
+            "output": 2000
+          }
         },
         "gpt-6-astra": {
           "name": "GPT-6 Astra",
-          "limit": { "context": 200000, "output": 1400 }
+          "limit": {
+            "context": 200000,
+            "output": 1400
+          }
         },
         "gemini-4-argon": {
           "name": "Gemini 4 Argon",
-          "limit": { "context": 200000, "output": 1400 }
+          "limit": {
+            "context": 200000,
+            "output": 1400
+          }
         }
       }
     }
   },
-  "model": "relay/claude-sonnet-5-5",
+  "model": "relay/gpt-6.1-sol",
   "permission": {
     "edit": "allow",
     "bash": "allow",

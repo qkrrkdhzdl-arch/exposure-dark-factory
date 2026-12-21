@@ -64,7 +64,12 @@ async def forward(request: web.Request) -> web.StreamResponse:
     session: ClientSession = request.app["session"]
     model = payload.get("model", "") if isinstance(payload, dict) else ""
     stream_flag = bool(isinstance(payload, dict) and payload.get("stream"))
-    logging.getLogger("relay").info("request %s %s model=%s stream=%s", request.method, request.path, model, stream_flag)
+    caps = ""
+    if isinstance(payload, dict):
+        for key in ("max_tokens", "max_completion_tokens", "max_output_tokens", "reasoning_effort", "thinking"):
+            if key in payload:
+                caps += f" {key}={str(payload[key])[:60]}"
+    logging.getLogger("relay").info("request %s %s model=%s stream=%s%s", request.method, request.path, model, stream_flag, caps)
     try:
         async with session.request(request.method, url, data=raw, headers=headers) as resp:
             logging.getLogger("relay").info("response status=%s model=%s", resp.status, model)

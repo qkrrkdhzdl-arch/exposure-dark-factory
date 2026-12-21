@@ -25,21 +25,21 @@ SEATS = [
         "mandate": "coordinator.md",
         "agent_id": os.environ.get("BAND_COORDINATOR_AGENT_ID", "ffc24e99-e9dd-4b30-b37d-5ce6959fb1e8"),
         "key_env": "BAND_COORDINATOR_API_KEY",
-        "model": os.environ.get("COORDINATOR_MODEL", "claude-sonnet-5-5"),
+        "model": os.environ.get("COORDINATOR_MODEL", "gpt-6.1-sol"),
     },
     {
         "name": "Implementer",
         "mandate": "implementer.md",
         "agent_id": os.environ.get("BAND_IMPLEMENTER_AGENT_ID", "ff7698c3-dbea-43f0-8676-a26bd37a47f8"),
         "key_env": "BAND_IMPLEMENTER_API_KEY",
-        "model": os.environ.get("IMPLEMENTER_MODEL", "claude-sonnet-5-5"),
+        "model": os.environ.get("IMPLEMENTER_MODEL", "gpt-6.1-sol"),
     },
     {
         "name": "Reviewer",
         "mandate": "reviewer.md",
         "agent_id": os.environ.get("BAND_REVIEWER_AGENT_ID", "ca7a7464-4104-4366-bfc3-51f87a0752b1"),
         "key_env": "BAND_REVIEWER_API_KEY",
-        "model": os.environ.get("REVIEWER_MODEL", "claude-sonnet-5-5"),
+        "model": os.environ.get("REVIEWER_MODEL", "gpt-6.1-sol"),
     },
 ]
 

@@ -15,6 +15,7 @@ the published specifications.
 | `factory/` | The runner that put the seats in the room: `run_seats.py` (the three seats on the official Band Python SDK), `relay_proxy.py` (local proxy fronting the model relay), `opencode.json` (OpenCode provider config), `usage_summary.py`. |
 | `.github/workflows/factory.yml` | The workflow that ran `factory/` for the submitted run. `.github/workflows/verify.yml` runs `harness check` and an isolated `harness run --all` on the submitted commit. |
 | `room.json` | The full Band room download of the submitted run ("Exposure"), saved unchanged from the Band console's Download full room transcript. |
+| `video/exposure-dark-factory-demo.mp4` | The 2 m 39 s demo video submitted for the project: the Band room (dispatch, handoffs, reviewer verdicts, Stage Outcomes), the stage-4 dashboard and the run's numbers. |
 | `usage.json` | Tokens per model reported by the model relay for the submitted run, in the kickoff `usage` layout. |
 | `FACTORY.md` | Factory design: seats, handoff and review protocol, design choices and their cost, measured time and spend, what the factory caught, and what was not verified. |
 

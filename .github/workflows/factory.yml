@@ -57,7 +57,7 @@ jobs:
       - name: Install OpenCode
         run: |
           curl -fsSL https://opencode.ai/install -o /home/runner/opencode_install.sh
-          bash /home/runner/opencode_install.sh --no-modify-path
+          bash /home/runner/opencode_install.sh --version 1.18.4 --no-modify-path
           echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
           "$HOME/.opencode/bin/opencode" --version
 
@@ -69,11 +69,11 @@ jobs:
           curl -s http://127.0.0.1:18080/health; echo
           cd /home/runner/ocserver
           nohup opencode serve --hostname 127.0.0.1 --port 4096 --print-logs > /home/runner/opencode.log 2>&1 &
-          sleep 6
+          sleep 8
           cd "$GITHUB_WORKSPACE"
           nohup python factory/run_seats.py > /home/runner/seats.log 2>&1 &
           sleep 20
-          tail -n 40 /home/runner/seats.log
+          tail -n 25 /home/runner/seats.log
           tail -n 5 /home/runner/opencode.log
 
       - name: Keep the seats online
@@ -81,7 +81,10 @@ jobs:
           while true; do
             sleep 50
             echo "== $(date -u +%H:%M:%S) =="
-            tail -n 5 /home/runner/seats.log
+            tail -n 8 /home/runner/seats.log | cut -c1-300
+            echo "-- proxy --"
+            tail -n 4 /home/runner/proxy.log | cut -c1-260
+            echo "-- usage --"
             python factory/usage_summary.py /tmp/relay_usage.jsonl || true
-            git -C "$GITHUB_WORKSPACE" push origin HEAD:main >/dev/null 2>&1 || true
+            timeout 25 git -C "$GITHUB_WORKSPACE" push origin HEAD:main >/dev/null 2>&1 || true
           done

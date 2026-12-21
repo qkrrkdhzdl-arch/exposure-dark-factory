@@ -1,0 +1,39 @@
+name: verify
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Prepare the harness
+        run: |
+          mkdir -p /home/runner/factory/band-work/checks
+          git clone --depth 1 https://github.com/band-ai/starfield-buildathon-2026.git /home/runner/factory/starfield-buildathon-2026
+          pip install -r /home/runner/factory/starfield-buildathon-2026/harness/requirements.txt
+          python -m playwright install chromium
+
+      - name: harness check
+        run: |
+          cd /home/runner/factory/starfield-buildathon-2026
+          python -m harness check "$GITHUB_WORKSPACE" --track exposure
+
+      - name: harness run --all --mode isolated
+        run: |
+          cd /home/runner/factory/starfield-buildathon-2026
+          python -m harness run --track exposure --repo "$GITHUB_WORKSPACE" --all --mode isolated --out /home/runner/factory/band-work/checks/final-all

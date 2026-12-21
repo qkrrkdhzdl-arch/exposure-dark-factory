@@ -1,0 +1,4 @@
+band-sdk[opencode]>=9.3.1
+aiohttp>=3.9
+pytest>=8
+playwright>=1.40

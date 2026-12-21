@@ -1,0 +1,87 @@
+name: dark-factory
+
+on:
+  workflow_dispatch:
+    inputs:
+      label:
+        description: Run label
+        required: false
+        default: run
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dark-factory
+  cancel-in-progress: false
+
+jobs:
+  factory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      PYTHONUNBUFFERED: "1"
+      OPENCODE_CONFIG: ${{ github.workspace }}/factory/opencode.json
+      OPENCODE_BASE_URL: http://127.0.0.1:4096
+      USAGE_LOG: /tmp/relay_usage.jsonl
+      TURN_TIMEOUT_S: "7200"
+      BAND_COORDINATOR_API_KEY: ${{ secrets.BAND_COORDINATOR_API_KEY }}
+      BAND_IMPLEMENTER_API_KEY: ${{ secrets.BAND_IMPLEMENTER_API_KEY }}
+      BAND_REVIEWER_API_KEY: ${{ secrets.BAND_REVIEWER_API_KEY }}
+      AITESTBED_RELAY_URL: ${{ secrets.AITESTBED_RELAY_URL }}
+      AITESTBED_API_KEY: ${{ secrets.AITESTBED_API_KEY }}
+      AITESTBED_RELAY_TOKEN: ${{ secrets.AITESTBED_RELAY_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Prepare factory workspace
+        run: |
+          mkdir -p /home/runner/factory /home/runner/ocserver /home/runner/factory/band-work/checks
+          git clone --depth 1 https://github.com/band-ai/starfield-buildathon-2026.git /home/runner/factory/starfield-buildathon-2026
+          git config --global user.name "Exposure Factory"
+          git config --global user.email "factory@band.ai"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r factory/requirements.txt
+          pip install -r /home/runner/factory/starfield-buildathon-2026/harness/requirements.txt
+          python -m playwright install chromium
+
+      - name: Install OpenCode
+        run: |
+          curl -fsSL https://opencode.ai/install -o /home/runner/opencode_install.sh
+          bash /home/runner/opencode_install.sh --no-modify-path
+          echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+          "$HOME/.opencode/bin/opencode" --version
+
+      - name: Start relay proxy, OpenCode server and the three seats
+        run: |
+          export PATH="$HOME/.opencode/bin:$PATH"
+          nohup python factory/relay_proxy.py 18080 > /home/runner/proxy.log 2>&1 &
+          sleep 2
+          curl -s http://127.0.0.1:18080/health; echo
+          cd /home/runner/ocserver
+          nohup opencode serve --hostname 127.0.0.1 --port 4096 --print-logs > /home/runner/opencode.log 2>&1 &
+          sleep 6
+          cd "$GITHUB_WORKSPACE"
+          nohup python factory/run_seats.py > /home/runner/seats.log 2>&1 &
+          sleep 20
+          tail -n 40 /home/runner/seats.log
+          tail -n 5 /home/runner/opencode.log
+
+      - name: Keep the seats online
+        run: |
+          while true; do
+            sleep 50
+            echo "== $(date -u +%H:%M:%S) =="
+            tail -n 5 /home/runner/seats.log
+            python factory/usage_summary.py /tmp/relay_usage.jsonl || true
+            git -C "$GITHUB_WORKSPACE" push origin HEAD:main >/dev/null 2>&1 || true
+          done

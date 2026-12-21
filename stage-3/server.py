@@ -74,10 +74,12 @@ def canonical(value):
 
 
 def empty_state():
-    return {"teams": {}, "deployments": {}, "tokens": {}, "token_history": [], "day": 0,
+    state = {"teams": {}, "deployments": {}, "tokens": {}, "token_history": [], "day": 0,
             "releases": {}, "advisories": {}, "exposures": {}, "plans": {}, "retries": {}, "events": [],
             "yanks": {}, "freezes": [], "requirements": {}, "history_floor": 0,
             "history_base": None, "history_start": 0}
+    state["history_base"] = history_base(state)
+    return state
 
 
 def reset_state(body):

@@ -1,9 +1,33 @@
 import copy
+import tempfile
 import unittest
 import test_service
 
 
 class Stage3Test(test_service.ServiceTest):
+    def test_fresh_start_transfer_before_reset_and_after_restart(self):
+        self.process.kill()
+        self.process.wait()
+        self.temp.cleanup()
+        self.temp = tempfile.TemporaryDirectory()
+        self.start()
+        exported = self.request("/_test/export")[1]
+        self.assertIsInstance(exported["state"]["history_base"], dict)
+        before = {path: self.request(path) for path in ("/health", "/summary", "/summary?as_of=0", "/exposures")}
+        for _ in range(2):
+            self.assertEqual(self.request("/_test/import", exported), (204, None))
+            self.assertEqual(self.request("/_test/export")[1], exported)
+            self.assertEqual({path: self.request(path) for path in before}, before)
+            self.process.kill()
+            self.process.wait()
+            self.start()
+            self.assertEqual(self.request("/_test/export")[1], exported)
+        for invalid in (dict(exported, format="unknown"), dict(exported, state={}),
+                        dict(exported, state=dict(exported["state"], history_base=None))):
+            self.assertEqual(self.request("/_test/import", invalid),
+                             (422, {"error": {"code": "validation_failed", "message": "validation failed"}}))
+            self.assertEqual(self.request("/_test/export")[1], exported)
+
     def publish(self, package, ver, requirements=()):
         result = self.request("/releases", {"package": package, "version": ver, "requires": list(requirements), "day": 0},
                               "feed", package + ver)

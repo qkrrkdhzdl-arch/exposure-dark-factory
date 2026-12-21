@@ -184,7 +184,7 @@
         requested = true;
         refresh.disabled = false;
         const requestGeneration = invalidate();
-        const requestToken = token.value.trim();
+        const requestToken = token.value;
         const ecosystem = filter.value;
         const currentController = new AbortController();
         controller = currentController;
@@ -193,7 +193,7 @@
         connection.dataset.state = 'loading';
         status.textContent = 'Requesting fleet intelligence...';
         root.setAttribute('aria-busy', 'true');
-        const isCurrent = () => requestGeneration === generation && requestToken === token.value.trim() && ecosystem === filter.value;
+        const isCurrent = () => requestGeneration === generation && requestToken === token.value && ecosystem === filter.value;
         try {
           if (!requestToken) throw new Error('Enter a valid operations token to open the dashboard.');
           const options = { headers: { Authorization: 'Bearer ' + requestToken, Accept: 'application/json' }, signal: currentController.signal, cache: 'no-store', credentials: 'omit' };

@@ -412,6 +412,92 @@ def migrate(state):
     return state
 
 
+def transfer_signature(state, format_name):
+    payload = state if format_name == "exposure-1" else {"format": format_name, "state": state}
+    return hmac.new(TRANSFER_KEY, canonical(payload), hashlib.sha256).hexdigest()
+
+
+def recognize_state(state, legacy):
+    required = set(empty_state()) - ({"yanks", "freezes"} if legacy else set())
+    obj(state, required)
+    integer(state["day"])
+    for name in ("teams", "deployments", "tokens", "releases", "advisories", "exposures", "plans", "retries"):
+        if not isinstance(state[name], dict):
+            fail()
+    for name in ("token_history", "events") + (() if legacy else ("freezes",)):
+        if not isinstance(state[name], list):
+            fail()
+    if not legacy and not isinstance(state["yanks"], dict):
+        fail()
+    for name, releases in state["releases"].items():
+        if legacy:
+            text(name, PACKAGE)
+            eco = "plain"
+        else:
+            parts = name.split("/")
+            if len(parts) != 2 or parts[0] not in ECOSYSTEMS:
+                fail()
+            eco, package = parts
+            text(package, PACKAGE)
+        if not isinstance(releases, dict):
+            fail()
+        for ver, day in releases.items():
+            version(ver, eco)
+            integer(day)
+    def package_record(record):
+        if not isinstance(record, dict) or ("ecosystem" in record) == legacy:
+            fail()
+        eco = record.get("ecosystem", "plain")
+        if eco not in ECOSYSTEMS:
+            fail()
+        text(record.get("package"), PACKAGE)
+        if "version" in record:
+            version(record["version"], eco)
+    for dep in state["deployments"].values():
+        obj(dep, ["deployment_id", "team_id", "criticality", "windows", "packages", "last_scan_day"])
+        text(dep["deployment_id"], ID)
+        text(dep["team_id"], ID)
+        integer(dep["criticality"], 1, 5)
+        windows(dep["windows"])
+        if not isinstance(dep["packages"], list):
+            fail()
+        for record in dep["packages"]:
+            obj(record, ["package", "version"] + ([] if legacy else ["ecosystem"]))
+            package_record(record)
+    for advisory in state["advisories"].values():
+        obj(advisory, ["advisory_id", "package", "ranges", "severity", "likelihood", "published_day", "exploited_day"] +
+            ([] if legacy else ["ecosystem"]))
+        package_record(advisory)
+        validate_body("advisories", {k: v for k, v in dict(advisory, day=advisory["published_day"]).items()
+                                    if k not in ("published_day", "exploited_day")})
+    for exposure in state["exposures"].values():
+        obj(exposure, ["deployment_id", "advisory_id", "package", "version", "opened_day", "fix_by"] +
+            ([] if legacy else ["ecosystem"]))
+        package_record(exposure)
+        integer(exposure["opened_day"])
+        integer(exposure["fix_by"])
+    for planned in state["plans"].values():
+        obj(planned, ["day", "slots", "upgrades"])
+        integer(planned["day"])
+        integer(planned["slots"], 0, 1000)
+        if not isinstance(planned["upgrades"], list):
+            fail()
+        for upgrade in planned["upgrades"]:
+            obj(upgrade, ["deployment_id", "package", "version"] + ([] if legacy else ["ecosystem"]))
+            package_record(upgrade)
+    for records in state["retries"].values():
+        if not isinstance(records, dict):
+            fail()
+        for record in records.values():
+            obj(record, ["path", "body", "status", "response"])
+            text(record["path"])
+            text(record["body"])
+            integer(record["status"], 100, 599)
+    if not legacy:
+        for freeze in state["freezes"]:
+            validate_body("freezes", freeze)
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -464,7 +550,7 @@ class Handler(BaseHTTPRequestHandler):
             return 200, {"status": "ok"}
         if path.startswith("/_test/"):
             if self.command == "GET" and path == "/_test/export":
-                digest = hmac.new(TRANSFER_KEY, canonical(state), hashlib.sha256).hexdigest()
+                digest = transfer_signature(state, "exposure-2")
                 return 200, {"format": "exposure-2", "state": state, "signature": digest}
             if self.command == "POST" and path in ("/_test/reset", "/_test/import"):
                 body = decode_body(self.read_body())
@@ -476,9 +562,10 @@ class Handler(BaseHTTPRequestHandler):
                         fail()
                     if not re.fullmatch(r"[0-9a-f]{64}", body["signature"]):
                         fail()
-                    expected = hmac.new(TRANSFER_KEY, canonical(body["state"]), hashlib.sha256).hexdigest()
+                    expected = transfer_signature(body["state"], body["format"])
                     if not hmac.compare_digest(expected, body["signature"]):
                         fail()
+                    recognize_state(body["state"], body["format"] == "exposure-1")
                     replacement = migrate(body["state"]) if body["format"] == "exposure-1" else body["state"]
                 self.server.store.save(replacement, replace=True)
                 return 204, None

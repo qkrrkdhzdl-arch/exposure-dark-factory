@@ -29,6 +29,25 @@ class VersionsTest(unittest.TestCase):
 
 
 class Stage2Test(test_service.ServiceTest):
+    def test_transfer_format_tampering_and_unrecognized_state(self):
+        self.assertEqual(self.request("/releases", {"ecosystem": "heron", "package": "p", "version": "1.0", "day": 0},
+            "feed", "integrity")[0], 201)
+        current = self.request("/_test/export")[1]
+        for document in (dict(current, format="exposure-1"), dict(current, format="unknown"),
+                {"format": "exposure-2", "state": {}, "signature": server.transfer_signature({}, "exposure-2")},
+                {"format": "exposure-1", "state": current["state"], "signature": server.transfer_signature(current["state"], "exposure-1")}):
+            self.assertEqual(self.request("/_test/import", document)[0], 422)
+            self.assertEqual(self.request("/_test/export")[1], current)
+        legacy = server.empty_state()
+        legacy.pop("yanks")
+        legacy.pop("freezes")
+        document = {"format": "exposure-1", "state": legacy,
+                    "signature": server.transfer_signature(legacy, "exposure-1")}
+        self.assertEqual(self.request("/_test/import", dict(document, format="exposure-2"))[0], 422)
+        self.assertEqual(self.request("/_test/export")[1], current)
+        self.assertEqual(self.request("/_test/import", current)[0], 204)
+        self.assertEqual(self.request("/_test/export")[1], current)
+
     def test_same_name_mixed_ecosystems_and_spelling(self):
         for eco, ver in (("plain", "1.0.0"), ("wren", "1.0.0+released"),
                          ("heron", "1.0"), ("crane", "1.02")):

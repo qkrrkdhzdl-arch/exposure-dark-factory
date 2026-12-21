@@ -289,6 +289,84 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.request("/deployments/d1", token="newteam")[0], 200)
         self.assertEqual(self.request("/deployments/d1", token="team1")[0], 401)
 
+    def test_all_journal_routes_replay_and_import_checkpoints(self):
+        self.release("1.0.0")
+        self.release("1.10.0")
+        self.assertEqual(self.scan("1.0.0", 0, "before-publication")[0], 200)
+        self.advisory()
+        self.assertEqual(self.request("/advisories/A1/exploited", {"day": 0}, "feed", "exploited")[0], 200)
+        self.assertEqual(self.request("/deployments/d1/changes", {"day": 0, "criticality": 4}, key="changed")[0], 200)
+        self.assertEqual(self.request("/tokens", {"day": 0, "team_id": "t1", "token": "team-new"}, key="rotated")[0], 200)
+        plan_body = {"day": 0, "slots": 1}
+        plan = self.request("/plans", plan_body, key="planned")
+        self.assertEqual(plan[0], 201)
+        self.assertEqual(self.scan("1.10.0", 0, "closed")[0], 200)
+        self.assertEqual(self.scan("1.0.0", 1, "reopened")[0], 200)
+        exported = self.request("/_test/export")[1]
+        self.process.kill()
+        self.process.wait()
+        self.start()
+        self.assertEqual(self.request("/_test/export")[1], exported)
+        self.assertEqual(self.request("/plans", plan_body, key="planned"), plan)
+        self.assertEqual(self.request("/_test/import", exported)[0], 204)
+        self.assertEqual(self.scan(None, 2, "removed-after-import")[0], 200)
+        after_import = self.request("/_test/export")[1]
+        self.process.kill()
+        self.process.wait()
+        self.start()
+        self.assertEqual(self.request("/_test/export")[1], after_import)
+        self.assertEqual(self.request("/summary")[1]["open_exposures"], 0)
+
+    def test_maximum_volume_concurrent_changes_survive_sigkill(self):
+        self.process.kill()
+        self.process.wait()
+        state = server.reset_state({"teams": [{"team_id": "t1", "token": "team1"}],
+            "deployments": [{"deployment_id": f"d{i}", "team_id": "t1", "criticality": 3,
+                             "windows": [0]} for i in range(300)],
+            "feed_token": "feed", "scanner_token": "scanner", "ops_token": "ops"})
+        state["releases"] = {"libz": {"1.0.0": 0, "2.0.0": 0}}
+        for i in range(600):
+            aid = f"A{i}"
+            state["advisories"][aid] = {"advisory_id": aid, "package": "libz",
+                "ranges": [{"introduced": None, "fixed": "2.0.0"}], "severity": 90,
+                "likelihood": 100, "published_day": 0, "exploited_day": None}
+        for dep in state["deployments"].values():
+            dep.update(packages=[{"package": "libz", "version": "1.0.0"}], last_scan_day=0)
+            for advisory in state["advisories"].values():
+                server.refresh(state, dep, advisory, 0)
+        self.assertEqual(len(state["exposures"]), 180000)
+        store = server.Store(self.temp.name + "/state.db")
+        store.save(state, replace=True)
+        store.db.close()
+        del store, state
+        self.start()
+        barrier = threading.Barrier(50)
+
+        def change(i):
+            barrier.wait(timeout=5)
+            started = time.monotonic()
+            result = self.request(f"/deployments/d{i}/changes", {"day": 0, "criticality": 4},
+                                  key=f"max-volume-{i}")
+            return result, time.monotonic() - started
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=50) as pool:
+            results = list(pool.map(change, range(50)))
+        self.assertTrue(all(result[0] == 200 for result, _ in results))
+        maximum = max(elapsed for _, elapsed in results)
+        print(f"maximum-volume: 180000 exposures, 50 changes, slowest {maximum:.3f}s", flush=True)
+        self.assertLess(maximum, 1)
+        summary = self.request("/summary")[1]
+        self.assertEqual(summary["open_exposures"], 180000)
+        self.assertEqual(summary["risk"], (250 * 3 + 50 * 4) * 600 * 90)
+        self.process.kill()
+        self.process.wait()
+        self.start()
+        self.assertEqual(self.request("/summary")[1], summary)
+        for i, (result, _) in enumerate(results):
+            self.assertEqual(self.request(f"/deployments/d{i}/changes", {"day": 0, "criticality": 4},
+                                         key=f"max-volume-{i}"), result)
+            self.assertEqual(self.request(f"/deployments/d{i}")[1]["deployment"]["criticality"], 4)
+
     def test_fifty_distinct_concurrent_writes_survive_sigkill(self):
         barrier = threading.Barrier(50)
 

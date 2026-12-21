@@ -303,20 +303,58 @@ class Store:
         self.db.execute("CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, data TEXT NOT NULL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS retries (caller TEXT, key TEXT, data TEXT, PRIMARY KEY(caller,key))")
         self.db.execute("CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, data TEXT)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS journal (id INTEGER PRIMARY KEY, data TEXT NOT NULL)")
         self.db.execute("INSERT OR IGNORE INTO state VALUES (1, ?)", (canonical(empty_state()).decode(),))
         self.db.commit()
         self.state = json.loads(self.db.execute("SELECT data FROM state WHERE id=1").fetchone()[0])
+        for row in self.db.execute("SELECT data FROM journal ORDER BY id"):
+            for field, value in json.loads(row[0]).items():
+                if field in ("releases", "advisories", "deployments", "exposures", "plans", "teams"):
+                    for identifier, record in value.items():
+                        if record is None:
+                            self.state[field].pop(identifier, None)
+                        else:
+                            self.state[field][identifier] = record
+                else:
+                    self.state[field] = value
         for caller, key, data in self.db.execute("SELECT caller,key,data FROM retries"):
             self.state["retries"].setdefault(caller, {})[key] = json.loads(data)
         self.state["events"] = [json.loads(row[0]) for row in self.db.execute("SELECT data FROM events ORDER BY id")]
         self.event_count = len(self.state["events"])
 
     def save(self, state, caller=None, key=None, replace=False):
-        # History grows throughout a quarter; persist only new history, not its entire prefix.
-        core = dict(state, retries={}, events=[])
+        # Checkpoints are only for reset/import; normal commits journal the touched records.
+        # Existing databases remain checkpoints with an initially empty journal.
+        checkpoint = replace or caller is None
+        delta = {"day": state["day"]}
+        new_events = state["events"][self.event_count:]
+        if not checkpoint and new_events:
+            event = new_events[-1]
+            route, identifier, body = event["route"], event["id"], event["body"]
+            if route == "releases":
+                delta["releases"] = {body["package"]: state["releases"][body["package"]]}
+            elif route in ("advisories", "exploited"):
+                aid = body["advisory_id"] if route == "advisories" else identifier
+                delta["advisories"] = {aid: state["advisories"][aid]}
+                if route == "advisories":
+                    delta["exposures"] = {did + "/" + aid: state["exposures"].get(did + "/" + aid)
+                                          for did in state["deployments"]}
+            elif route in ("scans", "changes"):
+                delta["deployments"] = {identifier: state["deployments"][identifier]}
+                if route == "scans":
+                    delta["exposures"] = {identifier + "/" + aid: state["exposures"].get(identifier + "/" + aid)
+                                          for aid in state["advisories"]}
+            elif route == "tokens":
+                delta.update(tokens=state["tokens"], token_history=state["token_history"])
+                if "team_id" in body:
+                    tid = body["team_id"]
+                    delta["teams"] = {tid: state["teams"][tid]}
+            else:
+                delta["plans"] = {str(body["day"]): state["plans"][str(body["day"])]}
         with self.db:
-            self.db.execute("UPDATE state SET data=? WHERE id=1", (canonical(core).decode(),))
-            if replace:
+            if checkpoint:
+                self.db.execute("UPDATE state SET data=? WHERE id=1", (canonical(dict(state, retries={}, events=[])).decode(),))
+                self.db.execute("DELETE FROM journal")
                 self.db.execute("DELETE FROM retries")
                 self.db.execute("DELETE FROM events")
                 self.db.executemany("INSERT INTO retries VALUES (?,?,?)", [
@@ -324,6 +362,8 @@ class Store:
                 start = 0
             else:
                 start = self.event_count
+                if new_events:
+                    self.db.execute("INSERT INTO journal(data) VALUES (?)", (canonical(delta).decode(),))
                 if caller is not None:
                     self.db.execute("INSERT INTO retries VALUES (?,?,?)", (caller, key, canonical(state["retries"][caller][key]).decode()))
             self.db.executemany("INSERT INTO events(data) VALUES (?)", [

@@ -136,21 +136,39 @@ def make_plan(state, day, slots):
         dep = state["deployments"][exposure["deployment_id"]]
         if day % 7 in dep["windows"]:
             groups.setdefault((dep["deployment_id"], exposure["package"]), []).append(exposure)
+    release_options = {}
+    rankings = {}
     candidates = []
     for (dep_id, package), exposures in groups.items():
         current = version(exposures[0]["version"])
-        best = None
-        for ver in sorted(state["releases"].get(package, {}), key=version):
-            if version(ver) <= current:
-                continue
-            closed = [e for e in exposures if not affected(state["advisories"][e["advisory_id"]], ver)]
-            if not closed:
-                continue
-            score = sum(weight(state, e, day) for e in closed)
-            # Equal immediate risk reduction prefers more closures, then the oldest release.
-            rank = (score, len(closed))
-            if best is None or rank > best[0]:
-                best = (rank, ver)
+        if package not in release_options:
+            ranges = {a["advisory_id"]: [(version(r["introduced"]) if r["introduced"] is not None else None,
+                version(r["fixed"]) if r["fixed"] is not None else None) for r in a["ranges"]]
+                for a in state["advisories"].values() if a["package"] == package}
+            options = []
+            for ver in sorted(state["releases"].get(package, {}), key=version):
+                numeric = version(ver)
+                closed = frozenset(aid for aid, intervals in ranges.items() if not any(
+                    (low is None or numeric >= low) and (high is None or numeric < high)
+                    for low, high in intervals))
+                options.append((numeric, ver, closed))
+            release_options[package] = options
+        # Reuse assessments and rankings only inside this plan; deadlines and weights remain current.
+        weighted = tuple(sorted((e["advisory_id"], weight(state, e, day)) for e in exposures))
+        signature = (package, current, weighted)
+        if signature not in rankings:
+            best = None
+            for numeric, ver, closed in release_options[package]:
+                if numeric <= current:
+                    continue
+                weights = [w for aid, w in weighted if aid in closed]
+                if not weights:
+                    continue
+                rank = (sum(weights), len(weights))
+                if best is None or rank > best[0]:
+                    best = (rank, ver)
+            rankings[signature] = best
+        best = rankings[signature]
         if best is not None:
             candidates.append((-best[0][0], -best[0][1], dep_id, package, best[1]))
     candidates.sort()

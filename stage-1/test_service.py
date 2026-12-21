@@ -10,6 +10,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+import server
 
 
 class ServiceTest(unittest.TestCase):
@@ -126,6 +127,45 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.request("/exposures?after=d1/not/valid")[0], 422)
         self.assertEqual(self.request("/_test/reset", {"teams": []})[0], 422)
         self.assertEqual(self.request("/deployments/d1")[0], 200)
+
+    def test_shared_assessments_match_original_policy(self):
+        state = server.empty_state()
+        state["releases"] = {"p": {v: 0 for v in ("1.0.0", "1.9.0", "1.10.0", "2.0.0")}}
+        for aid, severity, exploited, ranges in (
+            ("A", 90, 0, [{"introduced": None, "fixed": "1.10.0"}]),
+            ("B", 0, None, [{"introduced": None, "fixed": "1.9.0"},
+                             {"introduced": "1.10.0", "fixed": "2.0.0"}]),
+            ("C", 50, None, [{"introduced": None, "fixed": None}])):
+            state["advisories"][aid] = {"advisory_id": aid, "package": "p", "severity": severity,
+                "exploited_day": exploited, "ranges": ranges}
+        for i in range(6):
+            dep = {"deployment_id": str(i), "criticality": i % 5 + 1, "windows": [0] if i != 5 else [1],
+                   "packages": [{"package": "p", "version": "1.0.0"}]}
+            state["deployments"][str(i)] = dep
+            for advisory in state["advisories"].values():
+                server.refresh(state, dep, advisory, i)
+        expected = []
+        for dep in state["deployments"].values():
+            if 0 not in dep["windows"]:
+                continue
+            exposures = [e for e in state["exposures"].values() if e["deployment_id"] == dep["deployment_id"]]
+            best = None
+            for ver in sorted(state["releases"]["p"], key=server.version):
+                if server.version(ver) <= server.version("1.0.0"):
+                    continue
+                closed = [e for e in exposures if not server.affected(state["advisories"][e["advisory_id"]], ver)]
+                if not closed:
+                    continue
+                rank = (sum(server.weight(state, e, 14) for e in closed), len(closed))
+                if best is None or rank > best[0]:
+                    best = (rank, ver)
+            if best:
+                expected.append((-best[0][0], -best[0][1], dep["deployment_id"], "p", best[1]))
+        expected.sort()
+        for slots in (0, 1, 3, 1000):
+            planned = server.make_plan(state, 14, slots)
+            self.assertEqual(planned["upgrades"], [{"deployment_id": d, "package": p, "version": v}
+                for _, _, d, p, v in expected[:slots]])
 
     def test_unknown_path_refusal_replays_after_creation_and_restart(self):
         original = self.request("/advisories/A1/exploited", {"day": 0}, "feed", "missing")

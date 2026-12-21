@@ -412,11 +412,14 @@ class Handler(BaseHTTPRequestHandler):
         role = "team" if caller.startswith("team:") else caller
         if role not in allowed[route]:
             fail("forbidden", 403)
+        path_error = None
         if identifier is not None:
             collection = state["deployments"] if route in ("deployment", "scans", "changes") else state["advisories"]
             if identifier not in collection or (role == "team" and collection[identifier]["team_id"] != caller[5:]):
-                fail("not_found", 404)
+                path_error = Failure(404, "not_found")
         if self.command == "GET":
+            if path_error:
+                raise path_error
             return self.read(state, route, identifier, caller, parts.query)
         key = self.headers.get("Idempotency-Key")
         valid_key = isinstance(key, str) and 1 <= len(key) <= 200
@@ -431,6 +434,8 @@ class Handler(BaseHTTPRequestHandler):
         retries = state["retries"].get(caller, {})
         previous = retries.get(key) if valid_key else None
         try:
+            if path_error:
+                raise path_error
             if parse_error:
                 raise parse_error
             validate_body(route, body)

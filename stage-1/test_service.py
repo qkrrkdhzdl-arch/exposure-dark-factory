@@ -126,6 +126,17 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.request("/_test/reset", {"teams": []})[0], 422)
         self.assertEqual(self.request("/deployments/d1")[0], 200)
 
+    def test_unknown_path_refusal_replays_after_creation_and_restart(self):
+        original = self.request("/advisories/A1/exploited", {"day": 0}, "feed", "missing")
+        self.assertEqual(original[0], 404)
+        self.advisory()
+        self.assertEqual(self.request("/advisories/A1/exploited", {"day": 0}, "feed", "missing"), original)
+        self.process.kill()
+        self.process.wait()
+        self.start()
+        self.assertEqual(self.request("/advisories/A1/exploited", {"day": 0}, "feed", "missing"), original)
+        self.assertIsNone(self.request("/advisories/A1")[1]["advisory"]["exploited_day"])
+
 
 if __name__ == "__main__":
     unittest.main()

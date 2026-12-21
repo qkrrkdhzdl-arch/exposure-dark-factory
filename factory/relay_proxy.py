@@ -8,6 +8,7 @@ model cost can be reported without storing any prompt or completion text.
 """
 import asyncio
 import json
+import logging
 import os
 import ssl
 import sys
@@ -62,8 +63,11 @@ async def forward(request: web.Request) -> web.StreamResponse:
     headers["Content-Type"] = "application/json"
     session: ClientSession = request.app["session"]
     model = payload.get("model", "") if isinstance(payload, dict) else ""
+    stream_flag = bool(isinstance(payload, dict) and payload.get("stream"))
+    logging.getLogger("relay").info("request %s %s model=%s stream=%s", request.method, request.path, model, stream_flag)
     try:
         async with session.request(request.method, url, data=raw, headers=headers) as resp:
+            logging.getLogger("relay").info("response status=%s model=%s", resp.status, model)
             ctype = resp.headers.get("Content-Type", "application/json")
             out = web.StreamResponse(status=resp.status, headers={"Content-Type": ctype})
             await out.prepare(request)
@@ -100,6 +104,7 @@ async def forward(request: web.Request) -> web.StreamResponse:
                     pass
             return out
     except Exception as exc:  # relay failure surfaces as JSON error to OpenCode
+        logging.getLogger("relay").warning("relay error for model=%s: %r", model, exc)
         return web.json_response(
             {"error": {"message": f"relay proxy error: {exc}", "type": "proxy_error"}}, status=502
         )
@@ -130,5 +135,6 @@ async def make_app() -> web.Application:
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 18080
     web.run_app(make_app(), host="127.0.0.1", port=port, print=None)

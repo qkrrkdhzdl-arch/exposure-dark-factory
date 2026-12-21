@@ -78,6 +78,9 @@ async def main() -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         stream=sys.stdout,
     )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    logging.getLogger("band.client.streaming.client").setLevel(logging.ERROR)
     tasks = [asyncio.create_task(run_seat(seat), name=seat["name"]) for seat in SEATS]
     done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
     for task in done:

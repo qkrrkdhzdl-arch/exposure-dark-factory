@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -201,6 +202,116 @@ class ServiceTest(unittest.TestCase):
             self.assertIn("error", json.loads(response.read()))
             connection.close()
         self.assertEqual(self.request("/summary")[1]["day"], 0)
+
+    def test_failure_precedence_and_cached_refusals(self):
+        original = {"package": "libz", "version": "1.0.0", "day": 0}
+        accepted = self.request("/releases", original, "feed", "ordered")
+        self.assertEqual(accepted[0], 201)
+        self.release("2.0.0", 5)
+        for path, body, token, key, expected in (
+                ("/releases", {}, "unknown", "ordered", "unauthenticated"),
+                ("/releases", {}, "scanner", "ordered", "forbidden"),
+                ("/advisories/missing/exploited", {}, "feed", "ordered", "not_found"),
+                ("/releases", dict(original, version="01.0.0"), "feed", "ordered", "validation_failed"),
+                ("/releases", dict(original, day=1), "feed", "ordered", "idempotency_key_reuse"),
+                ("/releases", original, "feed", "new", "stale_time")):
+            result = self.request(path, body, token, key)
+            self.assertEqual(result[1]["error"]["code"], expected)
+        self.assertEqual(self.request("/releases", original, "feed", "ordered"), accepted)
+        refused_body = {"day": 5, "packages": [{"package": "libz", "version": "3.0.0"}]}
+        refused = self.request("/deployments/d1/scans", refused_body, "scanner", "refusal")
+        self.assertEqual(refused[1]["error"]["code"], "unknown_release")
+        self.assertEqual(self.request("/tokens", {"day": 5, "role": "scanner", "token": "scanner2"},
+                                      key="rotation")[0], 200)
+        self.release("3.0.0", 6)
+        exported = self.request("/_test/export")[1]
+        self.process.kill()
+        self.process.wait()
+        self.start()
+        self.assertEqual(self.request("/deployments/d1/scans", refused_body, "scanner2", "refusal"), refused)
+        self.assertEqual(self.request("/deployments/d1/scans", refused_body, "scanner", "refusal")[0], 401)
+        self.assertEqual(self.request("/_test/import", exported)[0], 204)
+        self.assertEqual(self.request("/deployments/d1/scans", refused_body, "scanner2", "refusal"), refused)
+        self.assertIsNone(self.request("/deployments/d1")[1]["deployment"]["last_scan_day"])
+        self.assertEqual(self.request("/summary")[1]["day"], 6)
+
+    def test_publication_deadlines_pagination_and_windows(self):
+        self.release("1.0.0")
+        self.release("2.0.0")
+        self.assertEqual(self.scan("1.0.0", 0, "installed")[0], 200)
+        for aid, severity in (("A", 90), ("B", 70), ("C", 40), ("D", 0)):
+            body = {"advisory_id": aid, "package": "libz",
+                    "ranges": [{"introduced": None, "fixed": "2.0.0"}],
+                    "severity": severity, "likelihood": 0, "day": 0}
+            self.assertEqual(self.request("/advisories", body, "feed", aid)[0], 201)
+        records = self.request("/exposures")[1]["exposures"]
+        self.assertEqual([(e["opened_day"], e["fix_by"]) for e in records],
+                         [(0, 7), (0, 30), (0, 90), (0, 180)])
+        first = self.request("/exposures?limit=2", token="team1")[1]
+        self.assertEqual([e["advisory_id"] for e in first["exposures"]], ["A", "B"])
+        self.assertTrue(first["has_more"])
+        last = self.request("/exposures?after=d1/B&limit=2")[1]
+        self.assertEqual([e["advisory_id"] for e in last["exposures"]], ["C", "D"])
+        self.assertFalse(last["has_more"])
+        self.assertEqual(self.request("/exposures", token="team2")[1]["exposures"], [])
+        self.request("/deployments/d1/changes", {"day": 7, "criticality": 5}, key="boundary")
+        self.assertFalse(self.request("/exposures?limit=1")[1]["exposures"][0]["overdue"])
+        self.request("/deployments/d1/changes", {"day": 8, "windows": [0]}, key="windows")
+        exposure = self.request("/exposures?limit=1")[1]["exposures"][0]
+        self.assertTrue(exposure["overdue"])
+        self.assertEqual(exposure["fix_by"], 7)
+        self.assertEqual(self.request("/plans", {"day": 8, "slots": 10}, key="closed-window")[1]["plan"]["upgrades"], [])
+        planned = self.request("/plans", {"day": 14, "slots": 10}, key="open-window")[1]["plan"]
+        self.assertEqual(planned["upgrades"], [{"deployment_id": "d1", "package": "libz", "version": "2.0.0"}])
+        self.assertEqual(self.request("/deployments/d1")[1]["deployment"]["packages"][0]["version"], "1.0.0")
+        duplicate = self.request("/plans", {"day": 14, "slots": 10}, key="another-plan")
+        self.assertEqual(duplicate[1]["error"]["code"], "already_planned")
+
+    def test_token_selectors_and_missing_keys(self):
+        for i, body in enumerate((
+                {"feed": True}, {"scanner": "new"}, {"role": "ops"},
+                {"role": "feed", "team_id": "t1"}, {})):
+            result = self.request("/tokens", dict(body, token="new", day=0), key=f"invalid-selector-{i}")
+            self.assertEqual(result[0], 422)
+        result = self.request("/tokens", {"team_id": "missing", "token": "new", "day": 0}, key="missing-team")
+        self.assertEqual(result[0], 404)
+        body = {"package": "libz", "version": "1.0.0", "day": 0}
+        for key in ("", "x" * 201):
+            self.assertEqual(self.request("/releases", body, "feed", key)[0], 422)
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        connection.request("POST", "/releases", body=json.dumps(body), headers={"Authorization": "Bearer feed"})
+        response = connection.getresponse()
+        self.assertEqual(response.status, 422)
+        response.read()
+        connection.close()
+        self.assertEqual(self.request("/tokens", {"team_id": "t1", "token": "newteam", "day": 0}, key="team-rotate"),
+                         (200, {"token": {"team_id": "t1", "day": 0}}))
+        self.assertEqual(self.request("/deployments/d1", token="newteam")[0], 200)
+        self.assertEqual(self.request("/deployments/d1", token="team1")[0], 401)
+
+    def test_fifty_distinct_concurrent_writes_survive_sigkill(self):
+        barrier = threading.Barrier(50)
+
+        def publish(i):
+            barrier.wait(timeout=5)
+            started = time.monotonic()
+            result = self.request("/releases", {"package": "libz", "version": f"1.0.{i}", "day": 0},
+                                  "feed", f"concurrent-{i}")
+            return result, time.monotonic() - started
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=50) as pool:
+            results = list(pool.map(publish, range(50)))
+        self.assertTrue(all(result[0] == 201 for result, _ in results))
+        self.assertLess(max(elapsed for _, elapsed in results), 1)
+        before = self.request("/_test/export")[1]
+        self.assertEqual(len(before["state"]["releases"]["libz"]), 50)
+        self.process.kill()
+        self.process.wait()
+        self.start()
+        self.assertEqual(self.request("/_test/export")[1], before)
+        for i, (result, _) in enumerate(results):
+            self.assertEqual(self.request("/releases", {"package": "libz", "version": f"1.0.{i}", "day": 0},
+                                         "feed", f"concurrent-{i}"), result)
 
 
 if __name__ == "__main__":

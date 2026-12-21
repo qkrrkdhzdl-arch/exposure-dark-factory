@@ -20,6 +20,9 @@ PORT=8080 EXPOSURE_DB=./exposure.sqlite3 python server.py
 
 Initialize callers and deployments with `POST /_test/reset` using the specified reset schema.
 All regular endpoints use Bearer authentication; mutations also require `Idempotency-Key`.
+For `POST /tokens`, the selector is exactly one of `role` (the string `feed` or `scanner`)
+and `team_id`, alongside `token` and `day`. This is the reading of the ambiguous selector
+sentence in section 5; separate `feed` or `scanner` fields are not accepted.
 Export/import is an authenticated-by-integrity, versioned opaque transfer document; it includes
 token history, event history, exposure deadlines, plans and completed retry responses.
 
@@ -27,3 +30,7 @@ Mutations are serialized and SQLite commits with WAL and synchronous FULL before
 Only scans change installed versions. Plans choose one eligible upgrade per deployment/package,
 maximizing immediate total exposure weight removed, then number of closures, with deterministic
 deployment/package and numeric-version tie breaks. Plans do not mutate scans or exposures.
+
+The regression suite exercises SIGKILL/restart with the same database, 50 simultaneous
+distinct writes and repeated writes, failure precedence, rotated-token retry history,
+exposure reopening and deadline boundaries, pagination, and atomic invalid imports.
